@@ -1,0 +1,154 @@
+'use strict';
+/* Monkey run: game files + real-time room server */
+const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto');
+const { WebSocketServer } = require('ws');
+
+const PORT = process.env.PORT || 3000, MAX_PLAYERS = 6, MAX_ROOMS = 200;
+
+/* database: a history of rooms and joins. Live positions stay in memory. */
+let db = null;
+try {
+  const { DatabaseSync } = require('node:sqlite');
+  db = new DatabaseSync(process.env.DB_FILE || path.join(__dirname, 'monkeyrun.db'));
+  db.exec(`CREATE TABLE IF NOT EXISTS rooms(code TEXT, public INTEGER, created TEXT, closed TEXT, peak INTEGER);
+           CREATE TABLE IF NOT EXISTS joins(code TEXT, name TEXT, at TEXT);`);
+} catch (e) { console.warn('database disabled:', e.message); }
+const sql = (q, ...a) => { try { db && db.prepare(q).run(...a); } catch (e) { console.warn(e.message); } };
+const now = () => new Date().toISOString();
+
+const FILES = { '/': ['index.html', 'text/html'], '/online.js': ['online.js', 'text/javascript'] };
+const server = http.createServer((req, res) => {
+  const url = req.url.split('?')[0];
+  if (url === '/health') { res.end('ok rooms=' + rooms.size); return; }
+  const f = FILES[url];
+  if (!f) { res.writeHead(404); res.end('not found'); return; }
+  res.writeHead(200, { 'content-type': f[1] + '; charset=utf-8', 'cache-control': 'no-cache' });
+  fs.createReadStream(path.join(__dirname, f[0])).pipe(res);
+});
+
+const rooms = new Map();
+const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+function newCode() {
+  let c;
+  do c = Array.from({ length: 5 }, () => ALPHABET[crypto.randomInt(ALPHABET.length)]).join('');
+  while (rooms.has(c));
+  return c;
+}
+const num = (v, lo, hi) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : 0);
+const vec = v => (Array.isArray(v) && v.length === 3 ? v.map(n => num(n, -20, 200)) : null);
+const send = (ws, m) => { if (ws.readyState === 1) ws.send(JSON.stringify(m)); };
+const cast = (room, m, except) => { for (const p of room.players.values()) if (p.id !== except) send(p.ws, m); };
+const info = p => ({ id: p.id, name: p.name, role: p.role, skin: p.skin });
+
+function makeRoom(isPublic, mode) {
+  const room = { code: newCode(), public: isPublic, mode, level: 0, host: null, players: new Map(), taken: new Set(), nextId: 1, emptySince: Date.now(), peak: 0 };
+  rooms.set(room.code, room);
+  sql('INSERT INTO rooms(code,public,created,peak) VALUES(?,?,?,0)', room.code, isPublic ? 1 : 0, now());
+  return room;
+}
+function enter(ws, room, msg) {
+  leave(ws);
+  const player = {
+    id: room.nextId++, ws,
+    name: String(msg.name || 'قرد').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 14) || 'قرد',
+    role: msg.role === 'hunter' ? 'hunter' : 'escape',
+    skin: 'BRNLFP'.includes(msg.skin) && String(msg.skin).length === 1 ? msg.skin : 'R',
+    state: null
+  };
+  room.players.set(player.id, player);
+  if (!room.players.has(room.host)) room.host = player.id;
+  room.emptySince = 0;
+  room.peak = Math.max(room.peak, room.players.size);
+  ws.room = room; ws.player = player;
+  sql('INSERT INTO joins(code,name,at) VALUES(?,?,?)', room.code, player.name, now());
+  send(ws, { t: 'joined', code: room.code, id: player.id, host: room.host, level: room.level, mode: room.mode,
+             taken: [...room.taken], players: [...room.players.values()].map(info) });
+  cast(room, { t: 'peer', player: info(player) }, player.id);
+}
+function newHost(room, avoid) {
+  const next = [...room.players.keys()].find(id => id !== avoid);
+  if (next !== undefined && next !== room.host) { room.host = next; cast(room, { t: 'host', id: next }); }
+}
+function leave(ws) {
+  const { room, player } = ws;
+  if (!room) return;
+  ws.room = ws.player = null;
+  room.players.delete(player.id);
+  cast(room, { t: 'left', id: player.id });
+  if (room.host === player.id) newHost(room, player.id);
+  if (!room.players.size) room.emptySince = Date.now();
+}
+
+/* slow down code guessing */
+const fails = new Map();
+setInterval(() => fails.clear(), 60000);
+
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 4096 });
+wss.on('connection', (ws, req) => {
+  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress).split(',')[0];
+  ws.alive = true; ws.budget = 120;
+  ws.on('pong', () => (ws.alive = true));
+  ws.on('error', () => {});
+  ws.on('close', () => leave(ws));
+  ws.on('message', data => {
+    if (--ws.budget < 0) return;                       // flood protection
+    let m; try { m = JSON.parse(data); } catch { return; }
+    if (!m || typeof m !== 'object') return;
+    const room = ws.room, me = ws.player;
+    const mode = [0, 1, 2].includes(m.mode) ? m.mode : 1;
+
+    if (m.t === 'create' || m.t === 'quick') {
+      let target = m.t === 'quick' && [...rooms.values()].find(r => r.public && r.players.size && r.players.size < MAX_PLAYERS);
+      if (!target) {
+        if (rooms.size >= MAX_ROOMS) return send(ws, { t: 'error', text: 'الخادم ممتلئ، حاول بعد قليل' });
+        target = makeRoom(m.t === 'quick', mode);
+      }
+      return enter(ws, target, m);
+    }
+    if (m.t === 'join') {
+      if ((fails.get(ip) || 0) >= 12) return send(ws, { t: 'error', text: 'محاولات كثيرة، انتظر دقيقة' });
+      const target = rooms.get(String(m.code || '').toUpperCase().trim());
+      if (!target) { fails.set(ip, (fails.get(ip) || 0) + 1); return send(ws, { t: 'error', text: 'الكود غير صحيح' }); }
+      if (target.players.size >= MAX_PLAYERS) return send(ws, { t: 'error', text: 'السيرفر ممتلئ' });
+      return enter(ws, target, m);
+    }
+    if (!room) return;
+    if (m.t === 's') {
+      const p = vec(m.p);
+      if (p) me.state = [me.id, p, num(m.y, -1e4, 1e4), [vec(m.h && m.h[0]), vec(m.h && m.h[1])]];
+    } else if (m.t === 'w' && me.id === room.host && Array.isArray(m.m) && m.m.length <= 8) {
+      cast(room, { t: 'w', m: m.m }, me.id);
+    } else if (m.t === 'take' && typeof m.id === 'string' && m.id.length < 16 && !room.taken.has(m.id) && room.taken.size < 100) {
+      room.taken.add(m.id);
+      cast(room, { t: 'take', id: m.id, by: me.id });
+    } else if (m.t === 'next' && m.from === room.level) {
+      room.level = (room.level + 1) % 4;
+      if (room.level === 0) room.taken.clear();
+      cast(room, { t: 'level', level: room.level, taken: [...room.taken] });
+    } else if (m.t === 'caught') {
+      cast(room, { t: 'caught', id: me.id, by: num(m.by, 0, 1e6) });
+    } else if (m.t === 'away' && me.id === room.host) {
+      newHost(room, me.id);
+    } else if (m.t === 'leave') leave(ws);
+  });
+});
+
+/* 15 snapshots a second */
+setInterval(() => {
+  for (const room of rooms.values()) {
+    const states = [...room.players.values()].map(p => p.state).filter(Boolean);
+    if (states.length) cast(room, { t: 'snap', s: states });
+  }
+}, 66);
+setInterval(() => { for (const ws of wss.clients) ws.budget = 120; }, 1000);
+setInterval(() => {                                     // drop dead connections, close empty rooms
+  for (const ws of wss.clients) { if (!ws.alive) { ws.terminate(); continue; } ws.alive = false; ws.ping(); }
+}, 20000);
+setInterval(() => {
+  for (const [code, r] of rooms) if (!r.players.size && Date.now() - r.emptySince > 120000) {
+    sql('UPDATE rooms SET closed=?, peak=? WHERE code=? AND closed IS NULL', now(), r.peak, code);
+    rooms.delete(code);
+  }
+}, 10000);
+
+server.listen(PORT, () => console.log('Monkey run on http://localhost:' + PORT));
