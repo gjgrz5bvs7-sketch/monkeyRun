@@ -298,7 +298,17 @@ if(hit.n[1]>.7)type=hit.p[1]>P.pos[1]-.25?'ledge':'floor';
 else if(hit.n[1]>-.7){type='wall';u=[0,1,0];const tg=norm(cross([0,1,0],hit.n));r=mul(tg,dot(tg,right)<0?-1:1)}
 h.grip={a:add(hit.p,mul(hit.n,.05)),n:hit.n,type,u,r,p0:P.pos.slice(),dx:0,dy:0};
 started=true;sfx.slap(h.side,type==='floor'?.9:.6);return true}
-function drag(h,dx,dy){if(!h.grip){if(dy>2)press(h);if(!h.grip)return}const g=h.grip;g.dx+=dx;g.dy+=dy;g.peak=Math.max(g.peak||0,g.dy);
+/* settings: which way the arrows move you */
+let moveDir=1;try{if(localStorage.getItem('mr-dir')==='front')moveDir=-1}catch(e){}
+(function(){const gear=document.createElement('button');gear.id='gear';gear.textContent='⚙️';gear.setAttribute('aria-label','الإعدادات');
+gear.style.cssText='position:fixed;top:78px;left:12px;margin:0;padding:4px 12px;font-size:20px;background:rgba(0,0,0,.55);z-index:30';
+const box=document.createElement('div');box.hidden=true;box.style.cssText='position:fixed;inset:0;z-index:31;background:rgba(11,9,5,.92);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:16px;direction:rtl;text-align:center;color:#f3ead0';
+box.innerHTML='<h2 style="margin:0">⚙️ الإعدادات</h2><p style="margin:0">تحريك الأسهم</p><button data-d="back">من وراء (كلاسيكي)<br><small>تسحب السهم لورا فتتقدم لقدام</small></button><button data-d="front">من قدام<br><small>تدفع السهم لقدام فتتقدم لقدام</small></button><button data-d="x">تم</button>';
+const paint=()=>{box.style.display=box.hidden?'none':'flex';for(const b of box.querySelectorAll('button')){const on=b.dataset.d===(moveDir>0?'back':'front');b.style.outline=on?'4px solid #fff':'';b.style.minWidth='260px'}};
+gear.onclick=()=>{box.hidden=false;paint()};
+box.onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.d==='x')box.hidden=true;else{moveDir=b.dataset.d==='front'?-1:1;try{localStorage.setItem('mr-dir',b.dataset.d)}catch(x){}}paint()};
+document.body.append(gear,box);paint()})();
+function drag(h,dx,dy){dx*=moveDir;dy*=moveDir;if(!h.grip){if(dy>2)press(h);if(!h.grip)return}const g=h.grip;g.dx+=dx;g.dy+=dy;g.peak=Math.max(g.peak||0,g.dy);
 /* moving the finger back up lifts the hand, moving down plants it again */
 if(g.peak>30&&g.dy<g.peak-14)release(h);
 }
