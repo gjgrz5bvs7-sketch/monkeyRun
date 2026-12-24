@@ -48,7 +48,7 @@ function solo() {
 function setup(kind) {
   const name = el('input', { placeholder: 'اسمك', maxLength: 14, value: nameVal, oninput: e => (nameVal = e.target.value) });
   const code = el('input', { placeholder: 'الكود', maxLength: 5, className: 'code', autocapitalize: 'characters', autocomplete: 'off' });
-  const skins = choice([['B', 'أزرق'], ['R', 'أحمر'], ['N', 'أسود'], ['L', 'الحمم'], ['F', 'الثلج']], skinVal, v => (skinVal = v));
+  const skins = choice([['B', 'أزرق'], ['R', 'أحمر'], ['N', 'أسود'], ['L', 'الحمم'], ['F', 'الثلج'], ...(giantWon() ? [['G', 'العملاق']] : [])], skinVal, v => (skinVal = v));
   skins.hidden = roleVal !== 'hunter';
   const parts = [name, choice([['escape', 'أنا الهارب'], ['hunter', 'أنا الوحش']], roleVal, v => { roleVal = v; skins.hidden = v !== 'hunter'; }), skins];
   parts.push(el('p', { textContent: 'لاعب واحد يصير وحش، والباقين يهربون دقيقة ونص. يبدأ اللعب إذا صرتوا اثنين.' }));
@@ -93,7 +93,7 @@ function receive(m) {
     peers.clear(); tags.replaceChildren(); m.players.forEach(addPeer);
     skinKind = wanted.skin; mode = 1;
     if (m.round) beginRound(m.round, m.level, m.taken);
-    else { role = 'escape'; ends = 0; held = null; startLevel(m.level, m.taken); if (!again) lobby(); }
+    else { role = 'escape'; ends = 0; held = null; giantRound = false; startLevel(m.level, m.taken); if (!again) lobby(); }
   }
   if (!net) return;
   if (m.t === 'peer') { addPeer(m.player); say('دخل ' + m.player.name); hud(); }
@@ -106,7 +106,7 @@ function receive(m) {
   if (m.t === 'take') takeItem(m.id, peers.get(m.by));
   if (m.t === 'level') { net.level = m.level; startLevel(m.level, m.taken); say('المرحلة التالية!'); }
   if (m.t === 'round') beginRound(m, m.level, []);
-  if (m.t === 'wait') { ends = 0; role = 'escape'; held = null; startLevel(net.level, []); say('بانتظار لاعب ثاني…', 6); }
+  if (m.t === 'wait') { ends = 0; role = 'escape'; held = null; giantRound = false; startLevel(net.level, []); say('بانتظار لاعب ثاني…', 6); }
   if (m.t === 'held') onHeld(m.id);
   if (m.t === 'act') onAct(m.kind, m.part);
   if (m.t === 'released') onReleased(m.id);
@@ -123,6 +123,7 @@ function beginRound(r, level, taken_) {
   ends = performance.now() + r.left * 1000;
   role = r.hunter === net.id ? 'hunter' : 'escape';
   for (const p of peers.values()) p.role = p.id === r.hunter ? 'hunter' : 'escape';
+  giantRound = (r.hunter === net.id ? skinKind : peers.get(r.hunter)?.skin) === 'G';
   net.level = level; main.hidden = true; $('menu').style.display = 'none';
   startLevel(level, taken_);
   say(role === 'hunter' ? 'أنت الوحش! امسك واحد قبل ما يخلص الوقت' : 'اهرب من الوحش ' + (peers.get(r.hunter)?.name || '') + '!', 6);
@@ -157,7 +158,7 @@ function onReleased(id) {
   else if (id === net.id) { scare = null; playing = true; safeUntil = performance.now() + 5000; say('الوحش فكك، اهرب!', 3); }
 }
 function onOver(m) {
-  ends = 0; held = null; freeBtn.hidden = true; endGrab(); scare = null; playing = false; net.level = (net.level + 1) % 4;
+  ends = 0; held = null; freeBtn.hidden = true; endGrab(); scare = null; playing = false; net.level = (net.level + 1) % 5;
   const hunterWon = m.winner === 'hunter', iWon = hunterWon === (role === 'hunter');
   if (iWon) sfx.key(); else sfx.die();
   let left = m.next;
@@ -189,7 +190,7 @@ let spawn = [0, R, 0], safeUntil = 0;
 function startLevel(level, taken_) {
   taken.clear(); taken_.forEach(id => taken.add(id));
   scare = null; load(level);
-  mons = [];
+  mons = []; items = items.filter(i => !i.cube);     // the secret place is single player only
   if (role === 'hunter' && ends) {          // the monster starts at the far end, not next to the runners
     const a = gc(P.pos); let far = null, most = 0;
     for (let z = 0; z < Hh; z++) for (let x = 0; x < W; x++) if (walk(x, z)) { const n = path(a, [x, z]).length; if (n > most) { most = n; far = centre(x, z); } }
@@ -257,7 +258,7 @@ rules = function (dt) {
     net.asked = true; tx({ t: 'next', from: net.level }); setTimeout(() => { if (net) net.asked = false; }, 2000);
   }
   if (P.dead || !ends || held !== null || performance.now() < safeUntil) return;
-  for (const p of peers.values()) if (p.role === 'hunter' && p.pos && len(sub(p.pos, P.pos)) < 1.1) {
+  for (const p of peers.values()) if (p.role === 'hunter' && p.pos && len(sub(p.pos, P.pos)) < (p.skin === 'G' ? 1.9 : 1.1)) {
     safeUntil = performance.now() + 1000; return tx({ t: 'caught' });
   }
 };
@@ -272,7 +273,7 @@ function peerBody(p) {
 drawHands = function (dt) {
   orig.drawHands(dt);
   if (!net) return;
-  const w = cv.clientWidth, h = cv.clientHeight, e = eyePos(), f = fwd(P.yaw, P.pitch), s = [Math.cos(P.yaw), 0, -Math.sin(P.yaw)], u = cross(s, f),
+  const w = cv.clientWidth, h = cv.clientHeight, e = camPos(), f = fwd(P.yaw, P.pitch), s = [Math.cos(P.yaw), 0, -Math.sin(P.yaw)], u = cross(s, f),
     t = 1 / Math.tan((w / h < 1 ? 95 : 75) * Math.PI / 360);
   for (const p of peers.values()) {
     if (!p.pos || (grab && p.id === held)) continue;    // the held player is already drawn in the monster's hands

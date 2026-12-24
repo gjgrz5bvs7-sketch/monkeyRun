@@ -44,7 +44,7 @@ const cast = (room, m, except) => { for (const p of room.players.values()) if (p
 const info = p => ({ id: p.id, name: p.name, role: p.role, skin: p.skin });
 
 function makeRoom(isPublic, mode) {
-  const room = { code: newCode(), public: isPublic, mode, level: 0, host: null, players: new Map(), taken: new Set(), nextId: 1, emptySince: Date.now(), peak: 0 };
+  const room = { code: newCode(), public: isPublic, mode, level: 4, host: null, players: new Map(), taken: new Set(), nextId: 1, emptySince: Date.now(), peak: 0 };
   rooms.set(room.code, room);
   sql('INSERT INTO rooms(code,public,created,peak) VALUES(?,?,?,0)', room.code, isPublic ? 1 : 0, now());
   return room;
@@ -64,7 +64,7 @@ function endRound(room, winner, why) {
   if (!r || !r.play) return;
   clearTimers(room);
   r.play = false; r.held = null;
-  room.level = (room.level + 1) % 4;
+  room.level = (room.level + 1) % 5;
   cast(room, { t: 'over', winner, why, next: BREAK / 1000 });
   room.timer = setTimeout(() => startRound(room), BREAK);
 }
@@ -82,7 +82,7 @@ function enter(ws, room, msg) {
     id: room.nextId++, ws,
     name: String(msg.name || 'قرد').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 14) || 'قرد',
     role: msg.role === 'hunter' ? 'hunter' : 'escape',
-    skin: 'BRNLF'.includes(msg.skin) && String(msg.skin).length === 1 ? msg.skin : 'R',
+    skin: 'BRNLFG'.includes(msg.skin) && String(msg.skin).length === 1 ? msg.skin : 'R',
     state: null
   };
   room.players.set(player.id, player);
@@ -159,7 +159,7 @@ wss.on('connection', (ws, req) => {
     } else if (m.t === 'next' && m.from === room.level) {
       const r = room.round;
       if (r) { if (r.play && me.id !== r.hunter) endRound(room, 'runners', 'escaped'); }
-      else { room.level = (room.level + 1) % 4; room.taken.clear(); cast(room, { t: 'level', level: room.level, taken: [] }); }
+      else { room.level = (room.level + 1) % 5; room.taken.clear(); cast(room, { t: 'level', level: room.level, taken: [] }); }
     } else if (m.t === 'caught') {
       const r = room.round, t = Date.now();
       if (!r || !r.play || me.id === r.hunter || r.held !== null || t < r.safe || t < (r.immune.get(me.id) || 0)) return;
