@@ -4,6 +4,9 @@ const http = require('http'), fs = require('fs'), path = require('path'), crypto
 const { WebSocketServer } = require('ws');
 
 const PORT = process.env.PORT || 3000, MAX_PLAYERS = 6, MAX_ROOMS = 200;
+/* a round: one player is the monster, the rest run. Times in ms. */
+const ROUND = +process.env.ROUND_MS || 90000, BREAK = +process.env.BREAK_MS || 8000,
+      HEAD_START = +(process.env.HEAD_START_MS || 5000), HOLD = 10000, IMMUNE = 5000;
 
 /* database: a history of rooms and joins. Live positions stay in memory. */
 let db = null;
@@ -46,13 +49,40 @@ function makeRoom(isPublic, mode) {
   sql('INSERT INTO rooms(code,public,created,peak) VALUES(?,?,?,0)', room.code, isPublic ? 1 : 0, now());
   return room;
 }
+function clearTimers(room) { clearTimeout(room.timer); clearTimeout(room.holdTimer); }
+function startRound(room) {
+  clearTimers(room);
+  if (room.players.size < 2) { room.round = null; return cast(room, { t: 'wait' }); }
+  const all = [...room.players.values()], wanting = all.filter(p => p.role === 'hunter'), pool = wanting.length ? wanting : all;
+  room.round = { play: true, hunter: pool[crypto.randomInt(pool.length)].id, ends: Date.now() + ROUND, safe: Date.now() + HEAD_START, held: null, acted: false, immune: new Map() };
+  room.taken.clear();
+  cast(room, { t: 'round', hunter: room.round.hunter, level: room.level, left: ROUND / 1000 });
+  room.timer = setTimeout(() => endRound(room, room.round.held ? 'hunter' : 'runners', room.round.held ? 'caught' : 'time'), ROUND);
+}
+function endRound(room, winner, why) {
+  const r = room.round;
+  if (!r || !r.play) return;
+  clearTimers(room);
+  r.play = false; r.held = null;
+  room.level = (room.level + 1) % 4;
+  cast(room, { t: 'over', winner, why, next: BREAK / 1000 });
+  room.timer = setTimeout(() => startRound(room), BREAK);
+}
+function release(room) {
+  const r = room.round;
+  if (!r || r.held === null) return;
+  clearTimeout(room.holdTimer);
+  r.immune.set(r.held, Date.now() + IMMUNE);
+  cast(room, { t: 'released', id: r.held });
+  r.held = null;
+}
 function enter(ws, room, msg) {
   leave(ws);
   const player = {
     id: room.nextId++, ws,
     name: String(msg.name || 'قرد').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 14) || 'قرد',
     role: msg.role === 'hunter' ? 'hunter' : 'escape',
-    skin: 'BRNLFP'.includes(msg.skin) && String(msg.skin).length === 1 ? msg.skin : 'R',
+    skin: 'BRNLF'.includes(msg.skin) && String(msg.skin).length === 1 ? msg.skin : 'R',
     state: null
   };
   room.players.set(player.id, player);
@@ -62,8 +92,10 @@ function enter(ws, room, msg) {
   ws.room = room; ws.player = player;
   sql('INSERT INTO joins(code,name,at) VALUES(?,?,?)', room.code, player.name, now());
   send(ws, { t: 'joined', code: room.code, id: player.id, host: room.host, level: room.level, mode: room.mode,
-             taken: [...room.taken], players: [...room.players.values()].map(info) });
+             taken: [...room.taken], players: [...room.players.values()].map(info),
+             round: room.round && room.round.play ? { hunter: room.round.hunter, left: (room.round.ends - Date.now()) / 1000 } : null });
   cast(room, { t: 'peer', player: info(player) }, player.id);
+  if (!room.round) { if (room.players.size > 1) startRound(room); }
 }
 function newHost(room, avoid) {
   const next = [...room.players.keys()].find(id => id !== avoid);
@@ -77,6 +109,11 @@ function leave(ws) {
   cast(room, { t: 'left', id: player.id });
   if (room.host === player.id) newHost(room, player.id);
   if (!room.players.size) room.emptySince = Date.now();
+  const r = room.round;
+  if (!r) return;
+  if (room.players.size < 2) { clearTimers(room); room.round = null; cast(room, { t: 'wait' }); }
+  else if (r.play && r.hunter === player.id) startRound(room);   // the monster left: pick another
+  else if (r.held === player.id) release(room);
 }
 
 /* slow down code guessing */
@@ -116,19 +153,28 @@ wss.on('connection', (ws, req) => {
     if (m.t === 's') {
       const p = vec(m.p);
       if (p) me.state = [me.id, p, num(m.y, -1e4, 1e4), [vec(m.h && m.h[0]), vec(m.h && m.h[1])]];
-    } else if (m.t === 'w' && me.id === room.host && Array.isArray(m.m) && m.m.length <= 8) {
-      cast(room, { t: 'w', m: m.m }, me.id);
     } else if (m.t === 'take' && typeof m.id === 'string' && m.id.length < 16 && !room.taken.has(m.id) && room.taken.size < 100) {
       room.taken.add(m.id);
       cast(room, { t: 'take', id: m.id, by: me.id });
     } else if (m.t === 'next' && m.from === room.level) {
-      room.level = (room.level + 1) % 4;
-      if (room.level === 0) room.taken.clear();
-      cast(room, { t: 'level', level: room.level, taken: [...room.taken] });
+      const r = room.round;
+      if (r) { if (r.play && me.id !== r.hunter) endRound(room, 'runners', 'escaped'); }
+      else { room.level = (room.level + 1) % 4; room.taken.clear(); cast(room, { t: 'level', level: room.level, taken: [] }); }
     } else if (m.t === 'caught') {
-      cast(room, { t: 'caught', id: me.id, by: num(m.by, 0, 1e6) });
-    } else if (m.t === 'away' && me.id === room.host) {
-      newHost(room, me.id);
+      const r = room.round, t = Date.now();
+      if (!r || !r.play || me.id === r.hunter || r.held !== null || t < r.safe || t < (r.immune.get(me.id) || 0)) return;
+      r.held = me.id; r.acted = false;
+      cast(room, { t: 'held', id: me.id });
+      room.holdTimer = setTimeout(() => release(room), HOLD);
+    } else if (room.round && room.round.play && me.id === room.round.hunter && room.round.held !== null && ['act', 'free', 'finish'].includes(m.t)) {
+      if (m.t === 'free' && !room.round.acted) release(room);
+      else if (m.t === 'finish') endRound(room, 'hunter', 'caught');
+      else if (m.t === 'act' && ['eat', 'crush'].includes(m.kind) && ['head', 'armR', 'armL', 'belly'].includes(m.part)) {
+        room.round.acted = true;
+        clearTimeout(room.holdTimer);
+        room.holdTimer = setTimeout(() => endRound(room, 'hunter', 'caught'), HOLD);
+        cast(room, { t: 'act', kind: m.kind, part: m.part }, me.id);
+      }
     } else if (m.t === 'leave') leave(ws);
   });
 });
@@ -147,6 +193,7 @@ setInterval(() => {                                     // drop dead connections
 setInterval(() => {
   for (const [code, r] of rooms) if (!r.players.size && Date.now() - r.emptySince > 120000) {
     sql('UPDATE rooms SET closed=?, peak=? WHERE code=? AND closed IS NULL', now(), r.peak, code);
+    clearTimers(r);
     rooms.delete(code);
   }
 }, 10000);

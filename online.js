@@ -2,7 +2,7 @@
 /* Monkey run online: main menu, rooms and synchronisation. Loaded after the game script. */
 (() => {
 let ws = null, net = null, wanted = null, tries = 0;
-const orig = { monsters, rules, die, hud, guide, setupHunt, drawHands, padButtons };
+const orig = { monsters, rules, die, hud, guide, setupHunt, drawHands, padButtons, act, finish };
 const peers = new Map();
 const el = (tag, attrs = {}, ...kids) => { const n = document.createElement(tag); Object.assign(n, attrs); n.append(...kids); return n; };
 
@@ -22,7 +22,7 @@ document.head.append(el('style', { textContent: `
 const box = el('div', { className: 'box' }), main = el('div', { id: 'main' }, box), tags = el('div', { id: 'tags' });
 document.body.append(tags, main);
 const btn = (text, fn, cls) => el('button', { textContent: text, onclick: fn, className: cls || '' });
-let nameVal = '', roleVal = 'escape', skinVal = 'R', modeVal = 1, status = null;
+let nameVal = '', roleVal = 'escape', skinVal = 'R', status = null;
 try { nameVal = localStorage.getItem('mr-name') || ''; } catch {}
 
 function show(...nodes) {
@@ -51,14 +51,14 @@ function setup(kind) {
   const skins = choice([['B', 'أزرق'], ['R', 'أحمر'], ['N', 'أسود'], ['L', 'الحمم'], ['F', 'الثلج']], skinVal, v => (skinVal = v));
   skins.hidden = roleVal !== 'hunter';
   const parts = [name, choice([['escape', 'أنا الهارب'], ['hunter', 'أنا الوحش']], roleVal, v => { roleVal = v; skins.hidden = v !== 'hunter'; }), skins];
-  if (kind === 'create') parts.push(choice([[0, 'بلا وحوش'], [1, 'سهل'], [2, 'رعب']], modeVal, v => (modeVal = v)));
+  parts.push(el('p', { textContent: 'لاعب واحد يصير وحش، والباقين يهربون دقيقة ونص. يبدأ اللعب إذا صرتوا اثنين.' }));
   if (kind === 'join') parts.unshift(code);
   const label = { quick: 'العب مع أي شخص', create: 'أنشئ السيرفر', join: 'ادخل' }[kind];
   parts.push(btn(label, () => {
     if (kind === 'join' && code.value.trim().length !== 5) { status.textContent = 'اكتب الكود كاملاً (5 خانات)'; return; }
     initAudio();
     try { localStorage.setItem('mr-name', nameVal); } catch {}
-    wanted = { t: kind, code: code.value.trim().toUpperCase(), name: nameVal, role: roleVal, skin: skinVal, mode: modeVal };
+    wanted = { t: kind, code: code.value.trim().toUpperCase(), name: nameVal, role: roleVal, skin: skinVal, mode: 1 };
     status.textContent = 'جاري الاتصال…'; tries = 0; connect();
   }), btn('رجوع', home, 'ghost'));
   show(...parts);
@@ -79,7 +79,7 @@ function connect() {
   };
 }
 function quit() {
-  wanted = null; net = null; playing = false; scare = null; peers.clear(); tags.replaceChildren();
+  wanted = null; net = null; freeBtn.hidden = true; endGrab(); playing = false; scare = null; peers.clear(); tags.replaceChildren();
   if (ws) { ws.onclose = null; ws.close(); ws = null; }
   home();
 }
@@ -91,9 +91,9 @@ function receive(m) {
     net = { code: m.code, id: m.id, host: m.host, level: m.level, name: wanted.name };
     wanted = { ...wanted, t: 'join', code: m.code }; tries = 0;
     peers.clear(); tags.replaceChildren(); m.players.forEach(addPeer);
-    role = wanted.role; skinKind = wanted.skin; mode = m.mode;
-    startLevel(m.level, m.taken);
-    if (!again) lobby();
+    skinKind = wanted.skin; mode = 1;
+    if (m.round) beginRound(m.round, m.level, m.taken);
+    else { role = 'escape'; ends = 0; held = null; startLevel(m.level, m.taken); if (!again) lobby(); }
   }
   if (!net) return;
   if (m.t === 'peer') { addPeer(m.player); say('دخل ' + m.player.name); hud(); }
@@ -103,14 +103,81 @@ function receive(m) {
     const p = peers.get(id);
     if (p) { p.to = pos; p.yawTo = yaw; p.grips = grips; if (!p.pos) { p.pos = pos.slice(); p.yaw = yaw; } }
   }
-  if (m.t === 'w' && net.host !== net.id) syncMonsters(m.m);
   if (m.t === 'take') takeItem(m.id, peers.get(m.by));
   if (m.t === 'level') { net.level = m.level; startLevel(m.level, m.taken); say('المرحلة التالية!'); }
-  if (m.t === 'caught') {
-    const who = peers.get(m.id);
-    if (who) say(m.by === net.id ? 'أمسكت ' + who.name + '!' : who.name + ' انمسك!');
+  if (m.t === 'round') beginRound(m, m.level, []);
+  if (m.t === 'wait') { ends = 0; role = 'escape'; held = null; startLevel(net.level, []); say('بانتظار لاعب ثاني…', 6); }
+  if (m.t === 'held') onHeld(m.id);
+  if (m.t === 'act') onAct(m.kind, m.part);
+  if (m.t === 'released') onReleased(m.id);
+  if (m.t === 'over') onOver(m);
+}
+
+/* ---------- rounds: one monster, everyone else runs for 90 seconds ---------- */
+let ends = 0, held = null, hunterId = null, nextTimer = 0;
+const freeBtn = el('button', { textContent: 'فكه', hidden: true, onclick: () => { if (net && grab && !grab.act) tx({ t: 'free' }); } });
+freeBtn.style.cssText = 'background:#2b6cb0;color:#fff';
+$('done').after(freeBtn);
+function beginRound(r, level, taken_) {
+  clearInterval(nextTimer); hunterId = r.hunter; held = null; freeBtn.hidden = true;
+  ends = performance.now() + r.left * 1000;
+  role = r.hunter === net.id ? 'hunter' : 'escape';
+  for (const p of peers.values()) p.role = p.id === r.hunter ? 'hunter' : 'escape';
+  net.level = level; main.hidden = true; $('menu').style.display = 'none';
+  startLevel(level, taken_);
+  say(role === 'hunter' ? 'أنت الوحش! امسك واحد قبل ما يخلص الوقت' : 'اهرب من الوحش ' + (peers.get(r.hunter)?.name || '') + '!', 6);
+}
+function onHeld(id) {
+  held = id;
+  if (role === 'hunter') {
+    const p = peers.get(id);
+    if (p && p.pos) { startGrab(peerBody({ ...p, role: 'escape' })); freeBtn.hidden = false; say('مسكت ' + p.name + '! كله، اكسره، أو فكه', 10); }
+  } else if (id === net.id) {
+    const h = peers.get(hunterId);
+    sfx.die(); P.vel = [0, 0, 0];
+    if (h && h.pos) { P.yaw = Math.atan2(P.pos[0] - h.pos[0], P.pos[2] - h.pos[2]); P.pitch = 0; }
+    for (const hand of hands) { hand.id = null; release(hand, false); }
+    playing = false; scare = h ? { m: peerBody(h), t: 1.1, show: () => {} } : null;
+    say('الوحش مسكك!', 10);
+  } else say((peers.get(id)?.name || 'واحد') + ' انمسك!');
+}
+function onAct(kind, part) {
+  const who = held === net.id ? '' : ' ' + (peers.get(held)?.name || '');
+  if (kind === 'eat') sfx.chomp(); else sfx.crack();
+  say((kind === 'eat' ? 'هَمْ! أكل ' : 'طَق! كسر ') + PARTS[part] + who, 2);
+  if (held === net.id && kind === 'eat') {
+    const jaws = $('jaws'); jaws.hidden = false;
+    jaws.children[0].style.transform = jaws.children[1].style.transform = 'translateY(0)';
+    setTimeout(() => (jaws.hidden = true), 500);
   }
 }
+function onReleased(id) {
+  held = null; freeBtn.hidden = true;
+  if (role === 'hunter') { endGrab(); say('فكيته! امسكه مرة ثانية', 3); }
+  else if (id === net.id) { scare = null; playing = true; safeUntil = performance.now() + 5000; say('الوحش فكك، اهرب!', 3); }
+}
+function onOver(m) {
+  ends = 0; held = null; freeBtn.hidden = true; endGrab(); scare = null; playing = false; net.level = (net.level + 1) % 4;
+  const hunterWon = m.winner === 'hunter', iWon = hunterWon === (role === 'hunter');
+  if (iWon) sfx.key(); else sfx.die();
+  let left = m.next;
+  const count = el('p', { textContent: 'الجولة الجاية بعد ' + left });
+  show(el('h2', { textContent: iWon ? 'فزت! 🎉' : 'خسرت' }),
+    el('p', { textContent: hunterWon ? 'الوحش مسك واحد وفاز.' : m.why === 'escaped' ? 'الهاربين طلعوا من الباب وفازوا.' : 'خلص الوقت وما مسك أحد. الهاربين فازوا.' }),
+    count, btn('خروج من السيرفر', () => { tx({ t: 'leave' }); quit(); }, 'ghost'));
+  clearInterval(nextTimer);
+  nextTimer = setInterval(() => { count.textContent = 'الجولة الجاية بعد ' + Math.max(0, --left); if (left <= 0) clearInterval(nextTimer); }, 1000);
+}
+act = function (part) {
+  const busy = grab && grab.act;
+  orig.act(part);
+  if (net && grab && grab.act && !busy) { freeBtn.hidden = true; tx({ t: 'act', kind: grab.act, part }); }
+};
+finish = function () {
+  if (!net) return orig.finish();
+  if (!grab) return;
+  endGrab(); freeBtn.hidden = true; tx({ t: 'finish' });
+};
 function addPeer(info) {
   if (info.id === net.id) return;
   const tag = el('span', { textContent: info.name, hidden: true }); tags.append(tag);
@@ -122,7 +189,12 @@ let spawn = [0, R, 0], safeUntil = 0;
 function startLevel(level, taken_) {
   taken.clear(); taken_.forEach(id => taken.add(id));
   scare = null; load(level);
-  if (!mode) mons = [];
+  mons = [];
+  if (role === 'hunter' && ends) {          // the monster starts at the far end, not next to the runners
+    const a = gc(P.pos); let far = null, most = 0;
+    for (let z = 0; z < Hh; z++) for (let x = 0; x < W; x++) if (walk(x, z)) { const n = path(a, [x, z]).length; if (n > most) { most = n; far = centre(x, z); } }
+    if (far) P.pos = [far[0], R, far[2]];
+  }
   spawn = P.pos.slice(); safeUntil = performance.now() + 4000;
   playing = true; started = true; end = ''; hud();
 }
@@ -161,8 +233,12 @@ die = function (why, m) {
 setupHunt = function () { if (!net) return orig.setupHunt(); items = []; say('أنت الوحش: امسك اللاعبين الهاربين', 6); };
 hud = function () {
   if (!net) return orig.hud();
-  $('keys').textContent = 'كود ' + net.code + ' · لاعبين ' + (peers.size + 1) + (role === 'hunter' ? '' : ' · المفاتيح ' + got + '/' + total);
+  const left = Math.max(0, Math.ceil((ends - performance.now()) / 1000));
+  $('keys').textContent = 'كود ' + net.code + ' · لاعبين ' + (peers.size + 1) + (ends
+    ? ' · ' + (role === 'hunter' ? 'أنت الوحش' : 'اهرب') + ' · ' + Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0')
+    : ' · بانتظار لاعب ثاني');
 };
+setInterval(() => { if (net) hud(); }, 500);
 guide = function () {
   if (!net || role !== 'hunter') return orig.guide();
   const real = mons; mons = [...peers.values()].filter(p => p.role === 'escape' && p.pos).map(p => ({ pos: p.pos }));
@@ -170,40 +246,8 @@ guide = function () {
 };
 padButtons = function () { return main.hidden ? orig.padButtons() : [...main.querySelectorAll('button')].filter(b => b.offsetParent); };
 
-/* the host runs the monsters; each one chases whichever runner is nearest */
-monsters = function (dt) {
-  if (!net) return orig.monsters(dt);
-  if (!mode) return;
-  if (net.host === net.id) {
-    const targets = [...peers.values()].filter(p => p.role === 'escape' && p.pos).map(p => ({ pos: p.pos, yaw: p.yaw }));
-    if (role === 'escape') targets.push({ pos: P.pos, yaw: P.yaw });
-    if (targets.length) {
-      const all = mons, me = { pos: P.pos, yaw: P.yaw, pitch: P.pitch, role }, realDie = die, t0 = clock;
-      die = () => {}; role = 'escape';
-      for (const m of all) {
-        const near = targets.reduce((a, b) => (len(sub(a.pos, m.pos)) < len(sub(b.pos, m.pos)) ? a : b));
-        P.pos = near.pos; P.yaw = near.yaw; if (near.pos !== me.pos) P.pitch = 0;
-        mons = [m]; clock = t0; orig.monsters(dt); P.pitch = me.pitch;
-      }
-      mons = all; P.pos = me.pos; P.yaw = me.yaw; role = me.role; die = realDie; clock = t0 + dt;
-    }
-  } else for (const m of mons) if (m.to) {
-    const k = Math.min(1, dt * 12);
-    m.pos = add(m.pos, mul(sub(m.to, m.pos), k)); m.y += (m.ty - m.y) * k; m.ph += (m.tph - m.ph) * k;
-  }
-};
-function syncMonsters(list) {
-  mons = list.map((a, i) => {
-    const [type, x, z, y, dx, dz, ph, crouch] = a;
-    let m = mons[i];
-    if (!m || m.type !== type) m = { type, pos: [x, 0, z], y, ph, home: [x, 0, z], t: 0, path: [], pt: 0, seen: false };
-    Object.assign(m, { to: [x, 0, z], ty: y, tph: ph, dir: [dx, 0, dz], crouch });
-    return m;
-  });
-}
-function caughtBy(m, by) {
-  tx({ t: 'caught', by }); die('انمسكت!', m);
-}
+/* no computer monsters online: the only monster is a player */
+monsters = function (dt) { if (!net) return orig.monsters(dt); mons = []; };
 rules = function (dt) {
   if (!net) return orig.rules(dt);
   if (cell(...gc(P.pos)) === 'P' && P.pos[1] < .8) return die('ابتلعتك الهاوية');
@@ -212,10 +256,10 @@ rules = function (dt) {
   if (got >= total && Math.hypot(P.pos[0] - exit[0], P.pos[2] - exit[2]) < 1.3 && P.pos[1] < 2 && !net.asked) {
     net.asked = true; tx({ t: 'next', from: net.level }); setTimeout(() => { if (net) net.asked = false; }, 2000);
   }
-  if (P.dead || performance.now() < safeUntil) return;
-  for (const m of mons) if (Math.hypot(P.pos[0] - m.pos[0], P.pos[2] - m.pos[2]) < .8 && Math.abs(P.pos[1] - (m.y + .7)) < 1.05) return caughtBy(m, 0);
-  for (const p of peers.values()) if (p.role === 'hunter' && p.pos && len(sub(p.pos, P.pos)) < 1.1)
-    return caughtBy(peerBody(p), p.id);
+  if (P.dead || !ends || held !== null || performance.now() < safeUntil) return;
+  for (const p of peers.values()) if (p.role === 'hunter' && p.pos && len(sub(p.pos, P.pos)) < 1.1) {
+    safeUntil = performance.now() + 1000; return tx({ t: 'caught' });
+  }
 };
 
 /* ---------- other players ---------- */
@@ -231,7 +275,7 @@ drawHands = function (dt) {
   const w = cv.clientWidth, h = cv.clientHeight, e = eyePos(), f = fwd(P.yaw, P.pitch), s = [Math.cos(P.yaw), 0, -Math.sin(P.yaw)], u = cross(s, f),
     t = 1 / Math.tan((w / h < 1 ? 95 : 75) * Math.PI / 360);
   for (const p of peers.values()) {
-    if (!p.pos) continue;
+    if (!p.pos || (grab && p.id === held)) continue;    // the held player is already drawn in the monster's hands
     const k = Math.min(1, dt * 12), before = p.pos;
     p.pos = len(sub(p.to, p.pos)) > 4 ? p.to.slice() : add(p.pos, mul(sub(p.to, p.pos), k));
     p.yaw += Math.atan2(Math.sin(p.yawTo - p.yaw), Math.cos(p.yawTo - p.yaw)) * k;
@@ -249,7 +293,6 @@ const r2 = v => v.map(n => Math.round(n * 100) / 100);
 setInterval(() => {
   if (!net) return;
   tx({ t: 's', p: r2(P.pos), y: Math.round(P.yaw * 100) / 100, h: hands.map(h => (h.grip ? r2(h.grip.a) : null)) });
-  if (net.host === net.id) tx({ t: 'w', m: mons.map(m => [m.type, ...r2([m.pos[0], m.pos[2], m.y, m.dir[0], m.dir[2], m.ph, m.crouch || 0])]) });
 }, 66);
 document.addEventListener('visibilitychange', () => { if (net && document.hidden) tx({ t: 'away' }); });
 
