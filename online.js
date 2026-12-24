@@ -48,7 +48,7 @@ function solo() {
 function setup(kind) {
   const name = el('input', { placeholder: 'اسمك', maxLength: 14, value: nameVal, oninput: e => (nameVal = e.target.value) });
   const code = el('input', { placeholder: 'الكود', maxLength: 5, className: 'code', autocapitalize: 'characters', autocomplete: 'off' });
-  const skins = choice([['B', 'أزرق'], ['R', 'أحمر'], ['N', 'أسود'], ['L', 'الحمم'], ['F', 'الثلج'], ['P', 'الطير']], skinVal, v => (skinVal = v));
+  const skins = choice([['B', 'أزرق'], ['R', 'أحمر'], ['N', 'أسود'], ['L', 'الحمم'], ['F', 'الثلج']], skinVal, v => (skinVal = v));
   skins.hidden = roleVal !== 'hunter';
   const parts = [name, choice([['escape', 'أنا الهارب'], ['hunter', 'أنا الوحش']], roleVal, v => { roleVal = v; skins.hidden = v !== 'hunter'; }), skins];
   if (kind === 'create') parts.push(choice([[0, 'بلا وحوش'], [1, 'سهل'], [2, 'رعب']], modeVal, v => (modeVal = v)));

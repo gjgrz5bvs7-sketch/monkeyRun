@@ -61,7 +61,7 @@ li{margin:4px 0}
 <p>اجمع المفاتيح الثلاثة ثم اذهب إلى الباب الأخضر.</p>
 </div>
 <div id="roles" class="opts"><button data-v="escape" class="sel">أنا الهارب</button><button data-v="hunter">أنا الوحش</button></div>
-<div id="skins" class="opts" hidden><button data-v="B">وحش أزرق</button><button data-v="R" class="sel">وحش أحمر</button><button data-v="N">وحش أسود</button><button data-v="L">قرد الحمم</button><button data-v="F">قرد الثلج</button><button data-v="P">الطير العملاق</button></div>
+<div id="skins" class="opts" hidden><button data-v="B">وحش أزرق</button><button data-v="R" class="sel">وحش أحمر</button><button data-v="N">وحش أسود</button><button data-v="L">قرد الحمم</button><button data-v="F">قرد الثلج</button></div>
 <p id="tips"></p>
 <div id="modes" class="opts"><button data-m="0">استكشاف بلا وحوش</button><button data-m="1" class="sel">سهل</button><button data-m="2">رعب</button></div>
 <button id="go">ابدأ</button>
@@ -248,7 +248,7 @@ if(c==='S'){P.pos=[p[0],R,p[2]]}
 if('BRN'.includes(c))mons.push({type:c,pos:[p[0],0,p[2]],home:p,dir:[0,0,1],ph:Math.random()*6,t:0,path:[],pt:0,seen:false,y:0})}
 if(levelMesh)gl.deleteBuffer(levelMesh.b);levelMesh=mesh(bake(v),true);
 {const a=gc(P.pos),free=[];for(let z=0;z<Hh;z++)for(let x=0;x<W;x++)if(walk(x,z)&&path(a,[x,z]).length>8)free.push([x,z]);
-([['P'],['F','P'],['L','P'],['L','F','P']][i]||[]).forEach((type,k)=>{const c=free[(k*7+5)%free.length];if(c){const p=centre(...c);mons.push({type,pos:[p[0],0,p[2]],home:p,dir:[0,0,1],ph:k*2,t:0,path:[],pt:0,seen:false,y:0})}})}
+([[],['F'],['L'],['L','F']][i]||[]).forEach((type,k)=>{const c=free[(k*7+5)%free.length];if(c){const p=centre(...c);mons.push({type,pos:[p[0],0,p[2]],home:p,dir:[0,0,1],ph:k*2,t:0,path:[],pt:0,seen:false,y:0})}})}
 Object.assign(P,{cling:0,vel:[0,0,0],yaw:L.yaw,pitch:-.1,dead:false});for(const h of hands)release(h,false);
 clock=0;started=false;$('lvl').textContent='المرحلة '+L.name;loaded=role;if(role==='hunter')setupHunt();else{hud();say(L.tip,9)}}
 function hud(){if(loaded==='hunter'){$('keys').textContent='أمسكت '+caught+'/'+total2+' · الوقت '+Math.max(0,Math.ceil(timeLeft));return}$('keys').textContent='المفاتيح '+got+'/'+total+(secrets?' · أسرار '+secrets:'')}
@@ -393,41 +393,7 @@ function monsterHand(c,x,n,F,size,col,g){shape(BALL,c,x,n,F,size*1.05,size*.55,s
 for(let j=0;j<4;j++){const off=j-1.5,a=add(c,add(mul(x,off*size*.55),mul(F,size*.8))),b=add(a,add(mul(F,size*.95),add(mul(x,off*size*.2),mul(n,g?size*.2:size*.35)))),d=add(b,add(mul(F,size*.7),mul(n,g?-size*.25:-size*.15)));
 seg(ARM,a,b,size*.25,col,skinMat,1.15);seg(FORE,b,d,size*.21,col,skinMat,1.15);ball(b,size*.23,col,skinMat);claw(d,add(sub(d,b),mul(n,-size*.5)),size*.75,size*.14)}
 const t0=add(c,mul(x,size*(c.side||.95))),t1=add(t0,add(mul(x,size*.6*Math.sign(c.side||1)),mul(F,size*.6)));seg(ARM,t0,t1,size*.3,col,skinMat,1.2);claw(t1,add(sub(t1,t0),F),size*.6,size*.14)}
-KIND.P={col:[.38,.66,.08],by:.86,head:[0,.4,.24]};
-const BIRD=(()=>{const G=[.4,.68,.07],R=[.93,.14,.02],PK=[.95,.46,.34],PALE=[.6,.72,.32],BL=[.05,.34,.85],H=KIND.P.head;
-const f=(x,y,z)=>{let d=ell(x,y,z,[0,.04,.01],[.3,.31,.3]);d=sm(d,cap(x,y,z,[0,-.02,-.05],[0,-.24,-.42],.24,.09),.14);return sm(d,ell(x,y,z,H,[.235,.23,.235]),.11)};
-const mix=(a,b,t)=>{t=clamp(t,0,1);return a.map((v,i)=>v+(b[i]-v)*t)};
-const shade=([x,y,z])=>{let c=G;const hz=z-H[2],hy=y-H[1];
-c=mix(c,PALE,(z-.08)*6*clamp((.34-y)*5,0,1));                /* light chest */
-c=mix(c,PK,clamp((z-.14)*9,0,1)*clamp((.36-y)*7,0,1)*clamp((y+.06)*7,0,1)); /* peach throat */
-c=mix(c,PK,(hz-.06)*16*clamp((.08-hy)*14,0,1));              /* cheeks */
-c=mix(c,R,(hz-.085)*22*clamp((hy+.03)*16,0,1));              /* red face and forehead */
-c=mix(c,BL,(-z-.27)*9);return c};
-const v=polygonize(f,shade,[-.36,-.36,-.54],[.36,.66,.52],.024);for(let i=9;i<v.length;i+=10)v[i]=15;return mesh(v)})();
-function feather(base,dir,l,w,col){const y=norm(dir),x=norm(cross(y,Math.abs(y[1])>.9?[1,0,0]:[0,1,0])),z=cross(x,y);shape(BALL,add(base,mul(y,l*.45)),x,y,z,w,l*.55,w*.24,col,15)}
-/* a wing that works like an arm: shoulder, elbow, wrist planted on the floor */
-function wing(sh0,el,wr,fw,side,size){const G=[.36,.62,.07],D=[.24,.44,.06],GR=[.11,.12,.11],up=[0,1,0],down=add(mul(fw,-.6),mul(up,-.55));
-seg(ARM,sh0,el,.12*size,G,15);ball(el,.085*size,G,15);seg(FORE,el,wr,.095*size,G,15);ball(wr,.07*size,D,15);
-for(let i=0;i<6;i++){const t=i/5,a=add(mul(sh0,1-t),mul(el,t)),b=add(mul(el,1-t),mul(wr,t));
-feather(a,add(down,mul(side,.12)),(.26+t*.08)*size,.07*size,i%2?G:D);feather(b,add(down,mul(side,.1+t*.15)),(.3-t*.09)*size,.065*size,i%2?D:G)}
-for(let j=-2;j<=2;j++){const d=add(fw,add(mul(side,j*.3+.15),mul(up,-.18)));feather(wr,d,(.34-Math.abs(j)*.035)*size,.05*size,GR);claw(add(wr,mul(norm(d),(.3-Math.abs(j)*.035)*size)),add(d,[0,-.4,0]),.07*size,.018*size)}}
-function drawBird(m,time){const K=KIND.P,f=m.dir,s=[-f[2],0,f[0]],up=[0,1,0],q=m.crouch||0,by=K.by-q*.22+Math.sin(time*2.6+m.ph*.3)*.014+Math.abs(Math.sin(m.ph))*.06;
-const at=(r,u,fw)=>[m.pos[0]+s[0]*r+f[0]*fw,m.y+u,m.pos[2]+s[2]*r+f[2]*fw],sway=Math.sin(m.ph)*.07,x=norm(add(s,mul(f,sway))),z=norm(sub(f,mul(s,sway))),
-o=at(0,by,0),lp=(a,b,c)=>add(o,add(mul(x,a),add(mul(up,b),mul(z,c)))),H=K.head,hp=(a,b,c)=>lp(a,H[1]+b,H[2]+c),open=m.near?.35+.65*Math.abs(Math.sin(time*10+m.ph*.2)):.12;
-shape(BIRD,o,x,up,z,1,1,1,[1,1,1],-1);
-/* tail: green, blue and orange */
-for(let j=-3;j<=3;j++)feather(lp(j*.028,-.25,-.4),add(mul(z,-1),add(mul(up,-.32),mul(x,j*.11))),.42-Math.abs(j)*.03,.05,Math.abs(j)===3?[.3,.55,.07]:Math.abs(j)===2?[.9,.3,.03]:[.05,.3,.8]);
-/* eyes */
-for(const k of[-1,1]){const n=norm([k*.72,.2,.67]),e=hp(n[0]*.215,n[1]*.215,n[2]*.215),out=norm(sub(e,hp(0,0,0)));
-ball(e,.058,[.94,.9,.82],11);ball(add(e,mul(out,.032)),.042,[.015,.01,.01],11);ball(add(e,add(mul(out,.072),mul(up,.012))),.009,m.near?[1,.2,.1]:[1,1,1],6)}
-/* hooked beak, opens when close */
-const horn=[.88,.76,.56],tipC=[.3,.24,.18];
-seg(ARM,hp(0,.02,.19),hp(0,.005,.31),.085,horn,11,1.25);seg(FORE,hp(0,.005,.31),hp(0,-.075,.345),.062,horn,11,1.3);claw(hp(0,-.07,.345),sub(hp(0,-.2,.29),hp(0,-.07,.345)),.11,.04);
-ball(hp(0,-.085-open*.035,.21),.06,[.25,.02,.03],6,.02+open*.06,.05);seg(FORE,hp(0,-.11-open*.1,.18),hp(0,-.11-open*.13,.29),.042,horn,11,1.2);ball(hp(0,-.11-open*.13,.29),.022,tipC,11);
-for(const k of[-1,1])ball(hp(k*.035,.045,.255),.012,tipC,6);
-for(const k of[-1,1]){const p=m.ph+(k>0?Math.PI:0),reach=.45+Math.cos(p)*.45,lift=Math.max(0,-Math.sin(p))*.5,sh0=lp(k*.25,.08,-.02),wr=at(k*.78,.09+lift,reach),
-el=add(mul(add(sh0,wr),.5),add(mul(x,k*.3),[0,.36+lift*.4,0]));wing(sh0,el,wr,z,mul(x,k),1)}}
-function drawMonster(m,time){if(m.type==='S')return drawSurvivor(m,time);if(m.type==='P')return drawBird(m,time);
+function drawMonster(m,time){if(m.type==='S')return drawSurvivor(m,time);
 const K=KIND[m.type],f=m.dir,s=[-f[2],0,f[0]],T=m.type,q=m.crouch||0,up=[0,1,0];
 const breathe=Math.sin(time*2.4+m.ph*.3),mt=(skinMat=K.mat||10),by=K.by-q*.22+breathe*.012+Math.abs(Math.sin(m.ph))*.04;
 const at=(r,u,fw)=>[m.pos[0]+s[0]*r+f[0]*fw,m.y+u,m.pos[2]+s[2]*r+f[2]*fw];
@@ -502,7 +468,6 @@ if(h.hold){pos=h.hold;n=mul(r,-k);fd=f;h.cur=pos}else if(g){pos=add(g.a,mul(g.n,
 else{const o=h.off||[0,0];pos=add(e,add(mul(f,(h.miss?1.3:.78)-o[1]*.004),add(mul(r,k*.45+o[0]*.004),mul(u,(h.miss?-.2:-.34)-o[1]*.0015))));n=u;fd=f;if(o[0]||o[1])h.cur=pos}
 h.cur=len(sub(pos,h.cur))>3||!g&&!h.miss?pos:add(h.cur,mul(sub(pos,h.cur),Math.min(1,dt*30)));
 const c=h.cur,x=norm(cross(fd,n)),z=norm(cross(x,n)),F=mul(z,dot(z,fd)<0?-1:1);
-if(role==='hunter'&&skinKind==='P'){const sho=add(e,add(mul(r,k*.4),add(mul(u,-.5),mul(f,-.05)))),el=add(mul(add(sho,c),.5),add(mul(r,k*.2),mul(u,-.1)));wing(sho,el,sub(c,mul(F,.16)),F,mul(r,k),.62);continue}
 if(role==='hunter'){const K=KIND[skinKind],mt=(skinMat=K.mat||10),sho=add(e,add(mul(r,k*.34),add(mul(u,-.42),mul(f,-.05)))),el=add(mul(add(sho,c),.5),add(mul(r,k*.16),mul(u,-.14)));
 seg(ARM,sho,el,.09,K.col,mt);ball(el,.07,K.col,mt);seg(FORE,el,sub(c,mul(F,.1)),.085,K.col,mt);if(K.fur){fuzz(sho,el,.072,K.col);fuzz(el,sub(c,mul(F,.12)),.064,K.col)}const hc=c.slice();hc.side=-k*.95;monsterHand(hc,x,n,F,.095,K.col,g);continue}
 const sho=add(e,add(mul(r,k*.34),add(mul(u,-.42),mul(f,-.05)))),elbow=add(mul(add(sho,c),.5),add(mul(r,k*.16),mul(u,-.14)));
@@ -527,7 +492,7 @@ function tone(type,f0,f1,vol,dur,pan=0,delay=0){if(!ac)return;const t=ac.current
 const panOf=m=>{const d=norm(sub(m.pos,P.pos));return d[0]*Math.cos(P.yaw)-d[2]*Math.sin(P.yaw)};
 const sfx={slap(s,v){burst(1300,v*.5,.12,s*.6);tone('sine',140,60,v*.3,.1,s*.6)},thud(v){burst(300,v,.25)},
 step(m,d){const v=1/(1+d*.25);burst(m.type==='N'?1800:500,v*.7,.14,panOf(m));tone('sine',90,40,v*.5,.15,panOf(m))},
-growl(m,d){if(m.type==='P'){const g=.45/(1+d*.2);for(let i=0;i<3;i++){tone('sawtooth',2600-i*150,1500,g*.5,.13,panOf(m),i*.15);tone('square',1900,2900,g*.25,.1,panOf(m),i*.15)}return}const v=.5/(1+d*.2),f=m.type==='B'?190:m.type==='R'?75:420;tone('sawtooth',f,f*.55,v*.5,1,panOf(m));tone('sawtooth',f*1.07,f*.5,v*.4,1,panOf(m))},
+growl(m,d){const v=.5/(1+d*.2),f=m.type==='B'?190:m.type==='R'?75:420;tone('sawtooth',f,f*.55,v*.5,1,panOf(m));tone('sawtooth',f*1.07,f*.5,v*.4,1,panOf(m))},
 key(){[660,880,1320].forEach((f,i)=>tone('triangle',f,f,.25,.5,0,i*.09))},
 die(){burst(3000,.9,.7);tone('sawtooth',700,60,.5,1)},
 squeak(){tone('triangle',700,1500,.25,.25);tone('triangle',1400,800,.18,.3,0,.2)},
