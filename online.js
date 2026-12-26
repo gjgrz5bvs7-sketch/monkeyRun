@@ -227,6 +227,7 @@ $('pause').onclick = () => {
   if (net) return lobby();                /* the online world keeps running */
   if (playing) menu('متوقف مؤقتاً', 'غيّر الدور أو الوضع، أو تابع.', 'تابع');
 };
+$('card').append(el('button', { textContent: 'لعب أونلاين', className: 'back', onclick: () => { playing = false; setup('quick'); } }));
 $('card').append(el('button', { textContent: 'القائمة الرئيسية', className: 'back', onclick: () => location.reload() }));
 
 function takeItem(id, by) {
