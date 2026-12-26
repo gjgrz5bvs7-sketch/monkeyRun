@@ -79,7 +79,7 @@ function connect() {
   };
 }
 function quit() {
-  wanted = null; net = null; freeBtn.hidden = true; endGrab(); playing = false; scare = null; peers.clear(); tags.replaceChildren();
+  wanted = null; net = null; spectator = false; resetLastPlayer(); freeBtn.hidden = true; endGrab(); playing = false; scare = null; peers.clear(); tags.replaceChildren();
   if (ws) { ws.onclose = null; ws.close(); ws = null; }
   home();
 }
@@ -106,27 +106,45 @@ function receive(m) {
   if (m.t === 'take') takeItem(m.id, peers.get(m.by));
   if (m.t === 'level') { net.level = m.level; startLevel(m.level, m.taken); say('المرحلة التالية!'); }
   if (m.t === 'round') beginRound(m, m.level, []);
-  if (m.t === 'wait') { ends = 0; role = 'escape'; held = null; giantRound = false; startLevel(net.level, []); say('بانتظار لاعب ثاني…', 6); }
+  if (m.t === 'wait') { resetLastPlayer(); spectator = false; ends = 0; role = 'escape'; held = null; giantRound = false; startLevel(net.level, []); say('بانتظار لاعب ثاني…', 6); }
   if (m.t === 'held') onHeld(m.id);
   if (m.t === 'act') onAct(m.kind, m.part);
   if (m.t === 'released') onReleased(m.id);
+  if (m.t === 'out') onOut(m.id);
+  if (m.t === 'last') onLast(m.left);
   if (m.t === 'over') onOver(m);
 }
 
 /* ---------- rounds: one monster, everyone else runs for 90 seconds ---------- */
-let ends = 0, held = null, hunterId = null, nextTimer = 0;
+let ends = 0, held = null, hunterId = null, nextTimer = 0, spectator = false;
 const freeBtn = el('button', { textContent: 'فكه', hidden: true, onclick: () => { if (net && grab && !grab.act) tx({ t: 'free' }); } });
 freeBtn.style.cssText = 'background:#2b6cb0;color:#fff';
 $('done').after(freeBtn);
 function beginRound(r, level, taken_) {
-  clearInterval(nextTimer); hunterId = r.hunter; held = null; freeBtn.hidden = true;
+  clearInterval(nextTimer); hunterId = r.hunter; held = null; freeBtn.hidden = true; spectator = false; resetLastPlayer();
   ends = performance.now() + r.left * 1000;
   role = r.hunter === net.id ? 'hunter' : 'escape';
-  for (const p of peers.values()) p.role = p.id === r.hunter ? 'hunter' : 'escape';
+  for (const p of peers.values()) { p.role = p.id === r.hunter ? 'hunter' : 'escape'; p.out = !!r.out?.includes(p.id); }
   giantRound = (r.hunter === net.id ? skinKind : peers.get(r.hunter)?.skin) === 'G';
   net.level = level; main.hidden = true; $('menu').style.display = 'none';
   startLevel(level, taken_);
-  say(role === 'hunter' ? 'أنت الوحش! امسك واحد قبل ما يخلص الوقت' : 'اهرب من الوحش ' + (peers.get(r.hunter)?.name || '') + '!', 6);
+  say(role === 'hunter' ? 'أنت الوحش! امسك الهاربين قبل ما يخلص الوقت' : 'اهرب من الوحش ' + (peers.get(r.hunter)?.name || '') + '!', 6);
+  if (r.out?.includes(net.id)) watch('الجولة في آخرها، انتظر الجولة الجاية');
+  if (r.last) { onLast(r.left); lastPlayerMusic.currentTime = Math.max(0, 120 - r.left); }
+}
+function watch(text) { spectator = true; playing = false; scare = null; say(text, 10); }
+function onOut(id) {
+  held = null; freeBtn.hidden = true; $('jaws').hidden = true;
+  if (id === net.id) return watch('طلعت من الجولة، انتظر الجولة الجاية');
+  const p = peers.get(id);
+  if (p) { p.out = true; p.tag.hidden = true; say(p.name + ' طلع من الجولة', 3); }
+  if (role === 'hunter') endGrab();
+}
+function onLast(left) {
+  ends = performance.now() + left * 1000;
+  checkLastPlayer(1, s => { ends = performance.now() + Math.min(s, left) * 1000; });
+  say('بقي هارب واحد! رجع الوقت ' + Math.floor(left / 60) + ':' + String(Math.round(left % 60)).padStart(2, '0'), 5);
+  hud();
 }
 function onHeld(id) {
   held = id;
@@ -158,13 +176,13 @@ function onReleased(id) {
   else if (id === net.id) { scare = null; playing = true; safeUntil = performance.now() + 5000; say('الوحش فكك، اهرب!', 3); }
 }
 function onOver(m) {
-  ends = 0; held = null; freeBtn.hidden = true; endGrab(); scare = null; playing = false; net.level = (net.level + 1) % 5;
+  ends = 0; held = null; freeBtn.hidden = true; endGrab(); scare = null; playing = false; resetLastPlayer(); net.level = (net.level + 1) % 5;
   const hunterWon = m.winner === 'hunter', iWon = hunterWon === (role === 'hunter');
   if (iWon) sfx.key(); else sfx.die();
   let left = m.next;
   const count = el('p', { textContent: 'الجولة الجاية بعد ' + left });
   show(el('h2', { textContent: iWon ? 'فزت! 🎉' : 'خسرت' }),
-    el('p', { textContent: hunterWon ? 'الوحش مسك واحد وفاز.' : m.why === 'escaped' ? 'الهاربين طلعوا من الباب وفازوا.' : 'خلص الوقت وما مسك أحد. الهاربين فازوا.' }),
+    el('p', { textContent: hunterWon ? 'الوحش مسك الكل وفاز.' : m.why === 'escaped' ? 'الهاربين طلعوا من الباب وفازوا.' : 'خلص الوقت وما مسك أحد. الهاربين فازوا.' }),
     count, btn('خروج من السيرفر', () => { tx({ t: 'leave' }); quit(); }, 'ghost'));
   clearInterval(nextTimer);
   nextTimer = setInterval(() => { count.textContent = 'الجولة الجاية بعد ' + Math.max(0, --left); if (left <= 0) clearInterval(nextTimer); }, 1000);
@@ -236,13 +254,13 @@ hud = function () {
   if (!net) return orig.hud();
   const left = Math.max(0, Math.ceil((ends - performance.now()) / 1000));
   $('keys').textContent = 'كود ' + net.code + ' · لاعبين ' + (peers.size + 1) + (ends
-    ? ' · ' + (role === 'hunter' ? 'أنت الوحش' : 'اهرب') + ' · ' + Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0')
+    ? ' · ' + (spectator ? 'متفرج' : role === 'hunter' ? 'أنت الوحش' : 'اهرب') + ' · ' + Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0')
     : ' · بانتظار لاعب ثاني');
 };
 setInterval(() => { if (net) hud(); }, 500);
 guide = function () {
   if (!net || role !== 'hunter') return orig.guide();
-  const real = mons; mons = [...peers.values()].filter(p => p.role === 'escape' && p.pos).map(p => ({ pos: p.pos }));
+  const real = mons; mons = [...peers.values()].filter(p => p.role === 'escape' && !p.out && p.pos).map(p => ({ pos: p.pos }));
   orig.guide(); mons = real;
 };
 padButtons = function () { return main.hidden ? orig.padButtons() : [...main.querySelectorAll('button')].filter(b => b.offsetParent); };
@@ -276,6 +294,7 @@ drawHands = function (dt) {
   const w = cv.clientWidth, h = cv.clientHeight, e = camPos(), f = fwd(P.yaw, P.pitch), s = [Math.cos(P.yaw), 0, -Math.sin(P.yaw)], u = cross(s, f),
     t = 1 / Math.tan((w / h < 1 ? 95 : 75) * Math.PI / 360);
   for (const p of peers.values()) {
+    if (p.out) { p.tag.hidden = true; continue; }
     if (!p.pos || (grab && p.id === held)) continue;    // the held player is already drawn in the monster's hands
     const k = Math.min(1, dt * 12), before = p.pos;
     p.pos = len(sub(p.to, p.pos)) > 4 ? p.to.slice() : add(p.pos, mul(sub(p.to, p.pos), k));

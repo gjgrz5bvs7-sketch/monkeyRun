@@ -6,7 +6,8 @@ const { WebSocketServer } = require('ws');
 const PORT = process.env.PORT || 3000, MAX_PLAYERS = 6, MAX_ROOMS = 200;
 /* a round: one player is the monster, the rest run. Times in ms. */
 const ROUND = +process.env.ROUND_MS || 90000, BREAK = +process.env.BREAK_MS || 8000,
-      HEAD_START = +(process.env.HEAD_START_MS || 5000), HOLD = 10000, IMMUNE = 5000;
+      HEAD_START = +(process.env.HEAD_START_MS || 5000), HOLD = 10000, IMMUNE = 5000,
+      LAST = +process.env.LAST_MS || 120000;
 
 /* database: a history of rooms and joins. Live positions stay in memory. */
 let db = null;
@@ -20,9 +21,30 @@ const sql = (q, ...a) => { try { db && db.prepare(q).run(...a); } catch (e) { co
 const now = () => new Date().toISOString();
 
 const FILES = { '/': ['index.html', 'text/html'], '/online.js': ['online.js', 'text/javascript'] };
+FILES['/last-player.js'] = ['last-player.js', 'text/javascript'];
+function sendSound(req, res) {                          // Safari needs byte ranges to play audio
+  const file = path.join(__dirname, 'last-player.mp3');
+  fs.stat(file, (err, st) => {
+    if (err) { res.writeHead(404); return res.end('not found'); }
+    const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+    let from = 0, to = st.size - 1;
+    if (m && (m[1] || m[2])) {
+      if (m[1]) { from = +m[1]; if (m[2]) to = Math.min(+m[2], to); }
+      else from = Math.max(0, st.size - +m[2]);
+      if (from > to) { res.writeHead(416, { 'content-range': 'bytes */' + st.size }); return res.end(); }
+      res.statusCode = 206;
+      res.setHeader('content-range', `bytes ${from}-${to}/${st.size}`);
+    }
+    res.setHeader('content-type', 'audio/mpeg');
+    res.setHeader('accept-ranges', 'bytes');
+    res.setHeader('content-length', to - from + 1);
+    fs.createReadStream(file, { start: from, end: to }).pipe(res);
+  });
+}
 const server = http.createServer((req, res) => {
   const url = req.url.split('?')[0];
   if (url === '/health') { res.end('ok rooms=' + rooms.size); return; }
+  if (url === '/last-player.mp3') return sendSound(req, res);
   const f = FILES[url];
   if (!f) { res.writeHead(404); res.end('not found'); return; }
   res.writeHead(200, { 'content-type': f[1] + '; charset=utf-8', 'cache-control': 'no-cache' });
@@ -54,10 +76,41 @@ function startRound(room) {
   clearTimers(room);
   if (room.players.size < 2) { room.round = null; return cast(room, { t: 'wait' }); }
   const all = [...room.players.values()], wanting = all.filter(p => p.role === 'hunter'), pool = wanting.length ? wanting : all;
-  room.round = { play: true, hunter: pool[crypto.randomInt(pool.length)].id, ends: Date.now() + ROUND, safe: Date.now() + HEAD_START, held: null, acted: false, immune: new Map() };
+  room.round = { play: true, hunter: pool[crypto.randomInt(pool.length)].id, ends: Date.now() + ROUND, safe: Date.now() + HEAD_START, held: null, acted: false, immune: new Map(), out: new Set(), runners: room.players.size - 1, last: false };
   room.taken.clear();
   cast(room, { t: 'round', hunter: room.round.hunter, level: room.level, left: ROUND / 1000 });
-  room.timer = setTimeout(() => endRound(room, room.round.held ? 'hunter' : 'runners', room.round.held ? 'caught' : 'time'), ROUND);
+  setEnd(room, ROUND);
+}
+/* runners still in the round (not caught out) */
+const alive = room => [...room.players.keys()].filter(id => id !== room.round.hunter && !room.round.out.has(id));
+function setEnd(room, ms) {
+  clearTimeout(room.timer);
+  room.round.ends = Date.now() + ms;
+  room.timer = setTimeout(() => {
+    const won = alive(room).some(id => id !== room.round.held);
+    endRound(room, won ? 'runners' : 'hunter', won ? 'time' : 'caught');
+  }, ms);
+}
+/* one runner left (out of two or more): the clock goes back to 2:00, once per round */
+function checkLast(room) {
+  const r = room.round;
+  if (!r || !r.play) return;
+  const n = alive(room).length;
+  if (n === 0) return endRound(room, 'hunter', 'caught');
+  if (n !== 1 || r.last || r.runners < 2) return;
+  r.last = true;
+  setEnd(room, LAST);
+  cast(room, { t: 'last', left: LAST / 1000 });
+}
+function eliminate(room) {
+  const r = room.round;
+  if (!r || !r.play || r.held === null) return;
+  const id = r.held;
+  clearTimeout(room.holdTimer);
+  r.held = null;
+  r.out.add(id);
+  cast(room, { t: 'out', id });
+  checkLast(room);
 }
 function endRound(room, winner, why) {
   const r = room.round;
@@ -91,9 +144,11 @@ function enter(ws, room, msg) {
   room.peak = Math.max(room.peak, room.players.size);
   ws.room = room; ws.player = player;
   sql('INSERT INTO joins(code,name,at) VALUES(?,?,?)', room.code, player.name, now());
+  const cur = room.round && room.round.play ? room.round : null;
+  if (cur) { if (cur.last) cur.out.add(player.id); else cur.runners++; }   // late joiners watch the last chase
   send(ws, { t: 'joined', code: room.code, id: player.id, host: room.host, level: room.level, mode: room.mode,
              taken: [...room.taken], players: [...room.players.values()].map(info),
-             round: room.round && room.round.play ? { hunter: room.round.hunter, left: (room.round.ends - Date.now()) / 1000 } : null });
+             round: room.round && room.round.play ? { hunter: room.round.hunter, left: (room.round.ends - Date.now()) / 1000, out: [...room.round.out], last: room.round.last } : null });
   cast(room, { t: 'peer', player: info(player) }, player.id);
   if (!room.round) { if (room.players.size > 1) startRound(room); }
 }
@@ -113,7 +168,10 @@ function leave(ws) {
   if (!r) return;
   if (room.players.size < 2) { clearTimers(room); room.round = null; cast(room, { t: 'wait' }); }
   else if (r.play && r.hunter === player.id) startRound(room);   // the monster left: pick another
-  else if (r.held === player.id) release(room);
+  else {
+    if (r.held === player.id) release(room);
+    checkLast(room);
+  }
 }
 
 /* slow down code guessing */
@@ -153,26 +211,26 @@ wss.on('connection', (ws, req) => {
     if (m.t === 's') {
       const p = vec(m.p);
       if (p) me.state = [me.id, p, num(m.y, -1e4, 1e4), [vec(m.h && m.h[0]), vec(m.h && m.h[1])]];
-    } else if (m.t === 'take' && typeof m.id === 'string' && m.id.length < 16 && !room.taken.has(m.id) && room.taken.size < 100) {
+    } else if (m.t === 'take' && typeof m.id === 'string' && m.id.length < 16 && !room.taken.has(m.id) && room.taken.size < 100 && !(room.round && room.round.out.has(me.id))) {
       room.taken.add(m.id);
       cast(room, { t: 'take', id: m.id, by: me.id });
     } else if (m.t === 'next' && m.from === room.level) {
       const r = room.round;
-      if (r) { if (r.play && me.id !== r.hunter) endRound(room, 'runners', 'escaped'); }
+      if (r) { if (r.play && me.id !== r.hunter && !r.out.has(me.id)) endRound(room, 'runners', 'escaped'); }
       else { room.level = (room.level + 1) % 5; room.taken.clear(); cast(room, { t: 'level', level: room.level, taken: [] }); }
     } else if (m.t === 'caught') {
       const r = room.round, t = Date.now();
-      if (!r || !r.play || me.id === r.hunter || r.held !== null || t < r.safe || t < (r.immune.get(me.id) || 0)) return;
+      if (!r || !r.play || me.id === r.hunter || r.out.has(me.id) || r.held !== null || t < r.safe || t < (r.immune.get(me.id) || 0)) return;
       r.held = me.id; r.acted = false;
       cast(room, { t: 'held', id: me.id });
       room.holdTimer = setTimeout(() => release(room), HOLD);
     } else if (room.round && room.round.play && me.id === room.round.hunter && room.round.held !== null && ['act', 'free', 'finish'].includes(m.t)) {
       if (m.t === 'free' && !room.round.acted) release(room);
-      else if (m.t === 'finish') endRound(room, 'hunter', 'caught');
+      else if (m.t === 'finish') eliminate(room);
       else if (m.t === 'act' && ['eat', 'crush'].includes(m.kind) && ['head', 'armR', 'armL', 'belly'].includes(m.part)) {
         room.round.acted = true;
         clearTimeout(room.holdTimer);
-        room.holdTimer = setTimeout(() => endRound(room, 'hunter', 'caught'), HOLD);
+        room.holdTimer = setTimeout(() => eliminate(room), HOLD);
         cast(room, { t: 'act', kind: m.kind, part: m.part }, me.id);
       }
     } else if (m.t === 'leave') leave(ws);
