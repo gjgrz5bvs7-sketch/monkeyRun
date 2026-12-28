@@ -98,7 +98,7 @@ function receive(m) {
   if (!net) return;
   if (m.t === 'peer') { addPeer(m.player); say('دخل ' + m.player.name); hud(); }
   if (m.t === 'left') { const p = peers.get(m.id); if (p) { say('خرج ' + p.name); p.tag.remove(); peers.delete(m.id); hud(); } }
-  if (m.t === 'host') net.host = m.id;
+  if (m.t === 'host') { net.host = m.id; brains.clear(); }
   if (m.t === 'snap') for (const [id, pos, yaw, grips] of m.s) {
     const p = peers.get(id);
     if (p) { p.to = pos; p.yawTo = yaw; p.grips = grips; if (!p.pos) { p.pos = pos.slice(); p.yaw = yaw; } }
@@ -208,6 +208,8 @@ let spawn = [0, R, 0], safeUntil = 0;
 function startLevel(level, taken_) {
   taken.clear(); taken_.forEach(id => taken.add(id));
   scare = null; load(level);
+  levelStart = P.pos.slice(); brains.clear();
+  for (const p of peers.values()) if (p.bot) p.pos = p.to = null;
   mons = []; items = items.filter(i => !i.cube);     // the secret place is single player only
   if (role === 'hunter' && ends) {          // the monster starts at the far end, not next to the runners
     const a = gc(P.pos); let far = null, most = 0;
@@ -218,7 +220,10 @@ function startLevel(level, taken_) {
   playing = true; started = true; end = ''; hud();
 }
 function lobby() {
-  show(el('p', { textContent: 'كود السيرفر' }), el('div', { className: 'big', textContent: net.code }),
+  const bots = net.host !== net.id ? [] : [el('div', { className: 'row' },
+    btn('أضف بوت 🤖', () => tx({ t: 'addbot', n: 1 }), 'ghost'), btn('أضف بوتين', () => tx({ t: 'addbot', n: 2 }), 'ghost'),
+    btn('شيل البوتات', () => tx({ t: 'nobots' }), 'ghost'))];
+  show(el('p', { textContent: 'كود السيرفر' }), el('div', { className: 'big', textContent: net.code }), ...bots,
     btn('نسخ الكود', () => { navigator.clipboard?.writeText(net.code).then(() => (status.textContent = 'تم النسخ'), () => (status.textContent = 'انسخه يدوياً')); }, 'ghost'),
     el('p', { textContent: 'أعط الكود لصاحبك: يفتح نفس الرابط ويختار «دخول سيرفر».' }),
     btn('ابدأ اللعب', () => (main.hidden = true)), btn('خروج من السيرفر', () => { tx({ t: 'leave' }); quit(); }, 'ghost'));
@@ -281,6 +286,45 @@ rules = function (dt) {
     safeUntil = performance.now() + 1000; return tx({ t: 'caught' });
   }
 };
+
+/* ---------- bots: the host's browser walks them away from the monster ---------- */
+const brains = new Map();
+let levelStart = [0, R, 0];
+const randomCell = () => { let g; do g = [1 + Math.random() * (W - 2) | 0, 1 + Math.random() * (Hh - 2) | 0]; while (!walk(...g)); return g; };
+function fleeTo(from, danger) {
+  let best = null, score = -Infinity;
+  for (let i = 0; i < 20; i++) {
+    const g = randomCell(), way = path(from, g);
+    if (!way.length) continue;
+    let s = Math.random() * 4;
+    if (danger) s += len(sub(centre(...g), danger)) - (way.some(c => len(sub(centre(...c), danger)) < CS * 1.5) ? 100 : 0);
+    if (s > score) { score = s; best = way; }
+  }
+  return best || [];
+}
+setInterval(() => {
+  if (!net || net.host !== net.id || !ends) return;
+  const h = hunterId === net.id ? { pos: P.pos, skin: skinKind } : peers.get(hunterId), sent = [];
+  for (const p of peers.values()) {
+    if (!p.bot || p.out) continue;
+    let b = brains.get(p.id);
+    if (!b) brains.set(p.id, b = { at: (p.pos || levelStart).slice(), way: [], think: 0, yaw: 0, safe: performance.now() + 4000 });
+    if (held !== p.id) {
+      const near = h && h.pos && len(sub(h.pos, b.at)) < CS * 5;
+      if ((b.think -= .066) <= 0 || !b.way.length) { b.think = near ? .8 : 3; b.way = fleeTo(gc(b.at), near ? h.pos : null); }
+      if (b.way.length) {
+        const c = centre(...b.way[0]), dx = c[0] - b.at[0], dz = c[2] - b.at[2], d = Math.hypot(dx, dz), step = (near ? 2.8 : 1.4) * .066;
+        if (d <= step) { b.at = [c[0], R, c[2]]; b.way.shift(); }
+        else { b.at = [b.at[0] + dx / d * step, R, b.at[2] + dz / d * step]; b.yaw = Math.atan2(-dx, -dz); }
+      }
+      if (h && h.pos && held === null && performance.now() > b.safe && len(sub(h.pos, b.at)) < (h.skin === 'G' ? 1.9 : 1.1)) {
+        b.safe = performance.now() + 1000; tx({ t: 'caught', bot: p.id });
+      }
+    }
+    sent.push([p.id, b.at.map(n => Math.round(n * 100) / 100), Math.round(b.yaw * 100) / 100]);
+  }
+  if (sent.length) tx({ t: 'bots', s: sent });
+}, 66);
 
 /* ---------- other players ---------- */
 function peerBody(p) {

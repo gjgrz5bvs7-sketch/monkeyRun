@@ -63,7 +63,30 @@ const num = (v, lo, hi) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) :
 const vec = v => (Array.isArray(v) && v.length === 3 ? v.map(n => num(n, -20, 200)) : null);
 const send = (ws, m) => { if (ws.readyState === 1) ws.send(JSON.stringify(m)); };
 const cast = (room, m, except) => { for (const p of room.players.values()) if (p.id !== except) send(p.ws, m); };
-const info = p => ({ id: p.id, name: p.name, role: p.role, skin: p.skin });
+const info = p => ({ id: p.id, name: p.name, role: p.role, skin: p.skin, bot: !!p.bot });
+/* bots are runners only; the host's browser moves them */
+const humans = room => [...room.players.values()].filter(p => !p.bot);
+function addBots(room, n) {
+  const waiting = !room.round;
+  for (let i = 0; i < n && room.players.size < MAX_PLAYERS; i++) {
+    const used = new Set([...room.players.values()].map(p => p.name));
+    let k = 1; while (used.has('بوت ' + k)) k++;
+    const bot = { id: room.nextId++, ws: { readyState: 0 }, bot: true, name: 'بوت ' + k, role: 'escape', skin: 'R', state: null };
+    room.players.set(bot.id, bot);
+    cast(room, { t: 'peer', player: info(bot) });
+    const r = room.round;
+    if (r && r.play) { if (r.last) { r.out.add(bot.id); cast(room, { t: 'out', id: bot.id }); } else r.runners++; }
+  }
+  if (waiting && room.players.size > 1) startRound(room);
+}
+function removeBot(room, bot) {
+  room.players.delete(bot.id);
+  cast(room, { t: 'left', id: bot.id });
+  const r = room.round;
+  if (!r) return;
+  if (room.players.size < 2) { clearTimers(room); room.round = null; cast(room, { t: 'wait' }); }
+  else { if (r.held === bot.id) release(room); checkLast(room); }
+}
 
 function makeRoom(isPublic, mode) {
   const room = { code: newCode(), public: isPublic, mode, level: 4, host: null, players: new Map(), taken: new Set(), nextId: 1, emptySince: Date.now(), peak: 0 };
@@ -75,9 +98,10 @@ function clearTimers(room) { clearTimeout(room.timer); clearTimeout(room.holdTim
 function startRound(room) {
   clearTimers(room);
   if (room.players.size < 2) { room.round = null; return cast(room, { t: 'wait' }); }
-  const all = [...room.players.values()], wanting = all.filter(p => p.role === 'hunter'), pool = wanting.length ? wanting : all;
+  const all = humans(room), wanting = all.filter(p => p.role === 'hunter'), pool = wanting.length ? wanting : all;
   room.round = { play: true, hunter: pool[crypto.randomInt(pool.length)].id, ends: Date.now() + ROUND, safe: Date.now() + HEAD_START, held: null, acted: false, immune: new Map(), out: new Set(), runners: room.players.size - 1, last: false };
   room.taken.clear();
+  for (const p of room.players.values()) if (p.bot) p.state = null;
   cast(room, { t: 'round', hunter: room.round.hunter, level: room.level, left: ROUND / 1000 });
   setEnd(room, ROUND);
 }
@@ -131,6 +155,7 @@ function release(room) {
 }
 function enter(ws, room, msg) {
   leave(ws);
+  if (room.players.size >= MAX_PLAYERS) { const bot = [...room.players.values()].find(p => p.bot); if (bot) removeBot(room, bot); }
   const player = {
     id: room.nextId++, ws,
     name: String(msg.name || 'قرد').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 14) || 'قرد',
@@ -153,7 +178,7 @@ function enter(ws, room, msg) {
   if (!room.round) { if (room.players.size > 1) startRound(room); }
 }
 function newHost(room, avoid) {
-  const next = [...room.players.keys()].find(id => id !== avoid);
+  const next = humans(room).map(p => p.id).find(id => id !== avoid);
   if (next !== undefined && next !== room.host) { room.host = next; cast(room, { t: 'host', id: next }); }
 }
 function leave(ws) {
@@ -162,6 +187,7 @@ function leave(ws) {
   ws.room = ws.player = null;
   room.players.delete(player.id);
   cast(room, { t: 'left', id: player.id });
+  if (!humans(room).length) room.players.clear();         // bots do not stay alone
   if (room.host === player.id) newHost(room, player.id);
   if (!room.players.size) room.emptySince = Date.now();
   const r = room.round;
@@ -193,7 +219,7 @@ wss.on('connection', (ws, req) => {
     const mode = [0, 1, 2].includes(m.mode) ? m.mode : 1;
 
     if (m.t === 'create' || m.t === 'quick') {
-      let target = m.t === 'quick' && [...rooms.values()].find(r => r.public && r.players.size && r.players.size < MAX_PLAYERS);
+      let target = m.t === 'quick' && [...rooms.values()].find(r => r.public && r.players.size && humans(r).length < MAX_PLAYERS);
       if (!target) {
         if (rooms.size >= MAX_ROOMS) return send(ws, { t: 'error', text: 'الخادم ممتلئ، حاول بعد قليل' });
         target = makeRoom(m.t === 'quick', mode);
@@ -204,10 +230,20 @@ wss.on('connection', (ws, req) => {
       if ((fails.get(ip) || 0) >= 12) return send(ws, { t: 'error', text: 'محاولات كثيرة، انتظر دقيقة' });
       const target = rooms.get(String(m.code || '').toUpperCase().trim());
       if (!target) { fails.set(ip, (fails.get(ip) || 0) + 1); return send(ws, { t: 'error', text: 'الكود غير صحيح' }); }
-      if (target.players.size >= MAX_PLAYERS) return send(ws, { t: 'error', text: 'السيرفر ممتلئ' });
+      if (humans(target).length >= MAX_PLAYERS) return send(ws, { t: 'error', text: 'السيرفر ممتلئ' });
       return enter(ws, target, m);
     }
     if (!room) return;
+    const isHost = room.host === me.id, botOf = id => { const p = room.players.get(id); return isHost && p && p.bot ? p : null; };
+    if (m.t === 'addbot') { if (isHost) addBots(room, m.n === 2 ? 2 : 1); return; }
+    if (m.t === 'nobots') { if (isHost) for (const p of [...room.players.values()]) if (p.bot) removeBot(room, p); return; }
+    if (m.t === 'bots') {
+      for (const e of Array.isArray(m.s) ? m.s.slice(0, MAX_PLAYERS) : []) {
+        const bot = Array.isArray(e) && botOf(e[0]), p = bot && vec(e[1]);
+        if (p) bot.state = [bot.id, p, num(e[2], -1e4, 1e4), [null, null]];
+      }
+      return;
+    }
     if (m.t === 's') {
       const p = vec(m.p);
       if (p) me.state = [me.id, p, num(m.y, -1e4, 1e4), [vec(m.h && m.h[0]), vec(m.h && m.h[1])]];
@@ -219,10 +255,10 @@ wss.on('connection', (ws, req) => {
       if (r) { if (r.play && me.id !== r.hunter && !r.out.has(me.id)) endRound(room, 'runners', 'escaped'); }
       else { room.level = (room.level + 1) % 5; room.taken.clear(); cast(room, { t: 'level', level: room.level, taken: [] }); }
     } else if (m.t === 'caught') {
-      const r = room.round, t = Date.now();
-      if (!r || !r.play || me.id === r.hunter || r.out.has(me.id) || r.held !== null || t < r.safe || t < (r.immune.get(me.id) || 0)) return;
-      r.held = me.id; r.acted = false;
-      cast(room, { t: 'held', id: me.id });
+      const r = room.round, t = Date.now(), who = m.bot === undefined ? me : botOf(m.bot);
+      if (!who || !r || !r.play || who.id === r.hunter || r.out.has(who.id) || r.held !== null || t < r.safe || t < (r.immune.get(who.id) || 0)) return;
+      r.held = who.id; r.acted = false;
+      cast(room, { t: 'held', id: who.id });
       room.holdTimer = setTimeout(() => release(room), HOLD);
     } else if (room.round && room.round.play && me.id === room.round.hunter && room.round.held !== null && ['act', 'free', 'finish'].includes(m.t)) {
       if (m.t === 'free' && !room.round.acted) release(room);
