@@ -250,7 +250,7 @@ const at=(s,t)=>add(mul(add(mul(a,1-s),mul(b,s)),1-t),mul(add(mul(d,1-s),mul(c,s
 for(let x=0;x<nu;x++)for(let y=0;y<nv;y++){const mid=add(at((x+.5)/nu,(y+.5)/nv),mul(n,.02));if(boxes.some(x=>mid[0]>x[0]&&mid[0]<x[3]&&mid[1]>x[1]&&mid[1]<x[4]&&mid[2]>x[2]&&mid[2]<x[5]))continue;const q=[at(x/nu,y/nv),at((x+1)/nu,y/nv),at((x+1)/nu,(y+1)/nv),at(x/nu,(y+1)/nv)],lt=q.map(p=>m===6?[1,1,1]:light(p,n));
 for(const k of[0,1,2,0,2,3])out.push(...q[k],...rest,...lt[k])}}return out}
 /* ---------- level build ---------- */
-function load(i){endGrab();lv=i;L=LEVELS[i];H=L.H||(tall()||giantRound?5.2:3.4);exit=[-99,0,-99];secretT=120;W=L.map[0].length;Hh=L.map.length;boxes=[];lamps=[];items=[];mons=[];got=0;
+function load(i){if(window.resetLastPlayer)resetLastPlayer();endGrab();lv=i;L=LEVELS[i];H=L.H||(tall()||giantRound?5.2:3.4);exit=[-99,0,-99];secretT=120;W=L.map[0].length;Hh=L.map.length;boxes=[];lamps=[];items=[];mons=[];got=0;
 const v=[],t=L.tint,wall=[.78*t[0],.68*t[1],.3*t[2]+.02];
 const solid=(x0,y0,z0,x1,y1,z1,col,m,top)=>{boxes.push([x0,y0,z0,x1,y1,z1]);boxV(v,x0,y0,z0,x1,y1,z1,col,m,top)};
 boxes.push([-9,-2,-9,99,0,99],[-9,H,-9,99,H+2,99]);
@@ -622,7 +622,7 @@ function choose(k){if(!grab)return;grab.kind=k;$('crush').classList.toggle('sel'
 function marks(){for(const b of document.querySelectorAll('#parts button')){const p=b.dataset.p,m=grab.m;b.disabled=!!(m.gone[p]||(grab.kind==='crush'&&m.broken[p]))}}
 function act(part){const g=grab;if(!g||g.act||!playing||g.m.gone[part]||(g.kind==='crush'&&g.m.broken[part]))return;g.act=g.kind;g.part=part;g.t=0;g.hit=0;$('acts').hidden=true;
 say((g.act==='eat'?'هَمْ! ':'طَق! ')+PARTS[part],1.4);sfx.squeak()}
-function finish(){if(!grab)return;endGrab();caught++;sfx.key();say(mons.length?'بقي '+mons.length:'أمسكتهم جميعاً!');hud()}
+function finish(){if(!grab)return;endGrab();caught++;sfx.key();say(mons.length?'بقي '+mons.length:'أمسكتهم جميعاً!');if(window.checkLastPlayer){if(mons.length===1)checkLastPlayer(1,s=>{timeLeft=s});else if(!mons.length)resetLastPlayer()}else if(mons.length===1)timeLeft=120;hud()}
 $('eat').onclick=()=>choose('eat');$('crush').onclick=()=>choose('crush');$('done').onclick=()=>{if(playing&&grab&&!grab.act)finish()};
 for(const b of document.querySelectorAll('#parts button'))b.onclick=()=>act(b.dataset.p);
 function grabStep(dt){const g=grab,m=g.m;g.t+=dt;m.ph+=dt*(g.act?4:14);if(!g.act)return;
@@ -647,9 +647,9 @@ if(Math.hypot(P.pos[0]-m.pos[0],P.pos[2]-m.pos[2])<(tall()?1.9:1.15)&&P.pos[1]<1
 if(Math.random()<dt*.25&&mons.length){const m=mons[Math.random()*mons.length|0],d=len(sub(m.pos,P.pos));if(d<14)tone('triangle',900,600,.1/(1+d*.2),.3,panOf(m))}
 hud();
 if(!mons.length){if(lv<LAST){end='next';menu('صيد ناجح','المرحلة التالية: '+LEVELS[lv+1].name,'تابع')}else{end='win';menu('ملك العتمة','اصطدت الناجين في كل المراحل.','العب من جديد')}}
-else if(timeLeft<=0){end='dead';menu('هرب الناجون','انتهى الوقت.','حاول مجدداً')}}
+else if(timeLeft<=0){if(window.resetLastPlayer)resetLastPlayer();end='dead';menu('هرب الناجون','انتهى الوقت.','حاول مجدداً')}}
 for(const b of document.querySelectorAll('#modes button'))b.onclick=()=>{mode=+b.dataset.m;document.querySelectorAll('#modes button').forEach(o=>o.classList.toggle('sel',o===b))};
-function menu(title,text,btn){$('cover').hidden=true;playing=false;for(const h of hands){h.id=null;h.grip=null}look=null;$('h').textContent=title;$('body').innerHTML='<p>'+text+'</p>';$('go').textContent=btn;$('menu').style.display='flex'}
+function menu(title,text,btn){if(window.resetLastPlayer)lastPlayerMusic.pause();$('cover').hidden=true;playing=false;for(const h of hands){h.id=null;h.grip=null}look=null;$('h').textContent=title;$('body').innerHTML='<p>'+text+'</p>';$('go').textContent=btn;$('menu').style.display='flex'}
 function die(why,m){if(P.dead)return;P.dead=true;sfx.die();end='dead';const show=()=>menu(why,'المفاتيح التي جمعتها محفوظة.','حاول مجدداً');
 if(!m)return show();playing=false;$('arrow').setAttribute('hidden','');scare={m,t:1.1,show};for(const f of[90,137,611,880])tone('sawtooth',f*1.5,f*.7,.3,1)}
 $('go').onclick=()=>{initAudio();$('menu').style.display='none';playing=true;if(end==='next')load(lv+1);else if(end==='back'){for(const id of[...taken])if(id.startsWith(LAST+':'))taken.delete(id);load(LAST)}else if(end==='win'){taken.clear();secrets=0;load(0)}else if(end==='dead'||role!==loaded||H!==(L.H||(tall()?5.2:3.4)))load(lv);end='';started=true};
